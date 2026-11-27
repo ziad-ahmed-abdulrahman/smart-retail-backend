@@ -1,8 +1,9 @@
+using SmartRetail.Domain.Common;
+
 namespace SmartRetail.Domain.Entities
 {
-    public class Store
+    public class Store : BaseEntity
     {
-        public int Id { get; set; }
         public string Name { get; set; } = string.Empty;
         public string? Address { get; set; }
         public string? City { get; set; }

@@ -1,3 +1,5 @@
+using SmartRetail.Domain.Common;
+
 namespace SmartRetail.Domain.Entities
 {
     public enum DeviceType
@@ -9,9 +11,8 @@ namespace SmartRetail.Domain.Entities
         PosTerminal
     }
 
-    public class Device
+    public class Device : BaseEntity
     {
-        public int Id { get; set; }
         public string DeviceCode { get; set; } = string.Empty;
         public string Name { get; set; } = string.Empty;
         public DeviceType Type { get; set; }

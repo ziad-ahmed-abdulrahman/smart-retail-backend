@@ -1,10 +1,10 @@
+using SmartRetail.Domain.Common;
 using System.ComponentModel.DataAnnotations.Schema;
 
 namespace SmartRetail.Domain.Entities
 {
-    public class RefreshToken
+    public class RefreshToken : BaseEntity
     {
-        public int Id { get; set; }
         public string Token { get; set; } = null!;
         public DateTime ExpiresOn { get; set; }
         public bool IsExpired => DateTime.UtcNow >= ExpiresOn;
