@@ -4,11 +4,10 @@ namespace SmartRetail.Domain.Entities
 {
     public enum DeviceType
     {
-        SmartGate,
-        SmartCamera,
-        WeightSensor,
-        RfidReader,
-        PosTerminal
+        CountingSensor = 0,
+        SmartCamera = 1,
+        RaspberryPi = 2,
+        ESP = 3
     }
 
     public class Device : BaseEntity

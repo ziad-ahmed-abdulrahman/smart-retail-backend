@@ -26,7 +26,7 @@ namespace SmartRetail.Application.DTOs.Device
         public string Name { get; set; } = string.Empty;
 
         [Required(ErrorMessage = "نوع الجهاز مطلوب")]
-        public string Type { get; set; } = "SmartCamera"; // SmartCamera or PosTerminal
+        public string Type { get; set; } = "CountingSensor"; // CountingSensor, SmartCamera, RaspberryPi, or ESP
 
         public bool IsOnline { get; set; } = true;
 
