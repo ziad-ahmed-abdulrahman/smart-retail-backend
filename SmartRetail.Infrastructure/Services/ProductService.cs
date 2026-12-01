@@ -9,12 +9,10 @@ namespace SmartRetail.Infrastructure.Services
     public class ProductService : IProductService
     {
         private readonly AppDbContext _context;
-        private readonly ICategoryService _categoryService;
 
-        public ProductService(AppDbContext context, ICategoryService categoryService)
+        public ProductService(AppDbContext context)
         {
             _context = context;
-            _categoryService = categoryService;
         }
 
         public async Task<IEnumerable<ProductDto>> GetStoreProductsAsync(int storeId, int? categoryId = null, bool onlyVisible = false)
@@ -77,22 +75,18 @@ namespace SmartRetail.Infrastructure.Services
                 throw new InvalidOperationException($"الباركود '{dto.Barcode}' مسجل مسبقاً في هذا المتجر.");
             }
 
-            // Ensure category exists or default to "General"
-            int finalCategoryId;
-            if (dto.CategoryId.HasValue && dto.CategoryId.Value > 0)
+            // Category is mandatory
+            if (!dto.CategoryId.HasValue || dto.CategoryId.Value <= 0)
             {
-                var catExists = await _context.Categories.AnyAsync(c => c.Id == dto.CategoryId.Value && c.StoreId == dto.StoreId);
-                if (!catExists)
-                {
-                    throw new InvalidOperationException("الفئة المحددة غير موجودة في هذا المتجر.");
-                }
-                finalCategoryId = dto.CategoryId.Value;
+                throw new InvalidOperationException("يرجى اختيار القسم / الفئة للمنتج.");
             }
-            else
+
+            var catExists = await _context.Categories.AnyAsync(c => c.Id == dto.CategoryId.Value && c.StoreId == dto.StoreId);
+            if (!catExists)
             {
-                var defaultCat = await _categoryService.EnsureDefaultCategoryExistsAsync(dto.StoreId);
-                finalCategoryId = defaultCat.Id;
+                throw new InvalidOperationException("الفئة المحددة غير موجودة في هذا المتجر.");
             }
+            int finalCategoryId = dto.CategoryId.Value;
 
             var product = new Product
             {

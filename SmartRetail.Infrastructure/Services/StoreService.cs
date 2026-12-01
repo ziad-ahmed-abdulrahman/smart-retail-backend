@@ -9,12 +9,10 @@ namespace SmartRetail.Infrastructure.Services
     public class StoreService : IStoreService
     {
         private readonly AppDbContext _context;
-        private readonly ICategoryService _categoryService;
 
-        public StoreService(AppDbContext context, ICategoryService categoryService)
+        public StoreService(AppDbContext context)
         {
             _context = context;
-            _categoryService = categoryService;
         }
 
         public async Task<IEnumerable<StoreDto>> GetOwnerStoresAsync(string ownerId)
@@ -81,9 +79,6 @@ namespace SmartRetail.Infrastructure.Services
             _context.Stores.Add(store);
             await _context.SaveChangesAsync();
 
-            // Automatically ensure default "General" category exists for the newly created store
-            await _categoryService.EnsureDefaultCategoryExistsAsync(store.Id);
-
             return new StoreDto
             {
                 Id = store.Id,
@@ -94,7 +89,7 @@ namespace SmartRetail.Infrastructure.Services
                 Longitude = store.Longitude,
                 IsActive = store.IsActive,
                 CreatedAt = store.CreatedAt,
-                CategoriesCount = 1,
+                CategoriesCount = 0,
                 ProductsCount = 0,
                 DevicesCount = 0
             };

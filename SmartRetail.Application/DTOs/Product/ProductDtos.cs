@@ -24,7 +24,7 @@ namespace SmartRetail.Application.DTOs.Product
         public int Stock { get; set; } = 0;
         public bool IsVisible { get; set; } = true;
         public int StoreId { get; set; }
-        public int? CategoryId { get; set; } // If null, assigns to store's default "General" category
+        public int? CategoryId { get; set; }
     }
 
     public class UpdateProductDto

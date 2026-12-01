@@ -10,8 +10,7 @@ namespace SmartRetail.Application.Interfaces.Services
         Task<CategoryDto?> UpdateCategoryAsync(int id, UpdateCategoryDto dto);
         Task<CategoryDto?> UpdateCategoryPositionAsync(int id, UpdateCategoryPositionDto dto);
         Task<bool> ToggleVisibilityAsync(int id, bool isVisible);
-        Task<(bool Success, string Message)> DeleteCategoryAsync(int id, bool deleteProducts);
-        Task<CategoryDto> EnsureDefaultCategoryExistsAsync(int storeId);
+        Task<(bool Success, string Message)> DeleteCategoryAsync(int id, bool deleteProducts = true);
         Task<bool> SaveStoreMapLayoutAsync(int storeId, StoreMapLayoutDto dto);
     }
 }

@@ -15,31 +15,6 @@ namespace SmartRetail.Infrastructure.Services
             _context = context;
         }
 
-        public async Task<CategoryDto> EnsureDefaultCategoryExistsAsync(int storeId)
-        {
-            var defaultCategory = await _context.Categories
-                .FirstOrDefaultAsync(c => c.StoreId == storeId && c.IsDefault);
-
-            if (defaultCategory == null)
-            {
-                defaultCategory = new Category
-                {
-                    Name = "متنوعة",
-                    Description = "الفئة الافتراضية العامة للمنتجات غير المصنفة",
-                    StoreId = storeId,
-                    ParentCategoryId = null,
-                    IsDefault = true,
-                    IsVisible = true,
-                    CreatedAt = DateTime.UtcNow
-                };
-
-                _context.Categories.Add(defaultCategory);
-                await _context.SaveChangesAsync();
-            }
-
-            return MapToDto(defaultCategory);
-        }
-
         public async Task<IEnumerable<CategoryDto>> GetStoreCategoriesAsync(int storeId, bool onlyVisible = false)
         {
             var query = _context.Categories
@@ -54,6 +29,18 @@ namespace SmartRetail.Infrastructure.Services
             }
 
             var allCategories = await query.ToListAsync();
+
+            // Clean up any empty auto-generated default category
+            var emptyDefaults = allCategories
+                .Where(c => c.IsDefault && c.Name == "متنوعة" && (c.Products == null || !c.Products.Any()) && (c.SubCategories == null || !c.SubCategories.Any()))
+                .ToList();
+
+            if (emptyDefaults.Any())
+            {
+                _context.Categories.RemoveRange(emptyDefaults);
+                await _context.SaveChangesAsync();
+                allCategories = allCategories.Except(emptyDefaults).ToList();
+            }
 
             // Return top-level (ParentCategoryId == null) with nested SubCategories
             var topLevel = allCategories.Where(c => c.ParentCategoryId == null);
@@ -76,9 +63,6 @@ namespace SmartRetail.Infrastructure.Services
 
         public async Task<CategoryDto> CreateCategoryAsync(CreateCategoryDto dto)
         {
-            // Ensure default exists for store just in case
-            await EnsureDefaultCategoryExistsAsync(dto.StoreId);
-
             // Check if name already exists under same parent
             var exists = await _context.Categories.AnyAsync(c =>
                 c.StoreId == dto.StoreId &&
@@ -164,11 +148,9 @@ namespace SmartRetail.Infrastructure.Services
             return true;
         }
 
-        public async Task<(bool Success, string Message)> DeleteCategoryAsync(int id, bool deleteProducts)
+        public async Task<(bool Success, string Message)> DeleteCategoryAsync(int id, bool deleteProducts = true)
         {
             var category = await _context.Categories
-                .Include(c => c.Products)
-                .Include(c => c.SubCategories)
                 .FirstOrDefaultAsync(c => c.Id == id);
 
             if (category == null)
@@ -176,48 +158,37 @@ namespace SmartRetail.Infrastructure.Services
                 return (false, "الفئة غير موجودة.");
             }
 
-            if (category.IsDefault)
-            {
-                return (false, "لا يمكن حذف الفئة الافتراضية (متنوعة). يمكنك إخفاؤها فقط.");
-            }
+            // Collect this category and all descendant subcategories bottom-up
+            var storeCategories = await _context.Categories
+                .Include(c => c.Products)
+                .Where(c => c.StoreId == category.StoreId)
+                .ToListAsync();
 
-            // Find the store default category
-            var defaultCategory = await _context.Categories
-                .FirstOrDefaultAsync(c => c.StoreId == category.StoreId && c.IsDefault);
-
-            if (defaultCategory == null)
+            var toDelete = new List<Category>();
+            void CollectDescendants(Category current)
             {
-                // Auto create default if missing
-                var defaultDto = await EnsureDefaultCategoryExistsAsync(category.StoreId);
-                defaultCategory = await _context.Categories.FindAsync(defaultDto.Id);
-            }
-
-            // Also handle any subcategories: reparent them or cascade
-            foreach (var sub in category.SubCategories.ToList())
-            {
-                sub.ParentCategoryId = category.ParentCategoryId;
-            }
-
-            if (deleteProducts)
-            {
-                // Delete all products associated with this category
-                _context.Products.RemoveRange(category.Products);
-            }
-            else
-            {
-                // Transfer products to default "General" category
-                foreach (var product in category.Products)
+                var children = storeCategories.Where(c => c.ParentCategoryId == current.Id).ToList();
+                foreach (var child in children)
                 {
-                    product.CategoryId = defaultCategory!.Id;
+                    CollectDescendants(child);
+                }
+                toDelete.Add(current);
+            }
+
+            CollectDescendants(category);
+
+            foreach (var cat in toDelete)
+            {
+                if (cat.Products.Any())
+                {
+                    _context.Products.RemoveRange(cat.Products);
                 }
             }
 
-            _context.Categories.Remove(category);
+            _context.Categories.RemoveRange(toDelete);
             await _context.SaveChangesAsync();
 
-            return (true, deleteProducts
-                ? "تم حذف الفئة وحذف جميع المنتجات التابعة لها بنجاح."
-                : "تم حذف الفئة ونقل جميع منتجاتها إلى فئة 'متنوعة' بنجاح.");
+            return (true, "تم حذف القسم وجميع المنتجات التابعة له بنجاح.");
         }
 
         public async Task<bool> SaveStoreMapLayoutAsync(int storeId, StoreMapLayoutDto dto)

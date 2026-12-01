@@ -117,14 +117,13 @@ namespace SmartRetail.Api.Controllers
         }
 
         /// <summary>
-        /// Delete category with option to reassign products to default
-        /// Default category cannot be deleted
+        /// Delete category along with its products
         /// </summary>
         /// <param name="id">Category ID to delete</param>
-        /// <param name="deleteProducts">Whether to delete products or reassign</param>
+        /// <param name="deleteProducts">Whether to delete products</param>
         [HttpDelete("{id:int}")]
         [Authorize(Roles = "Owner,SuperAdmin")]
-        public async Task<IActionResult> DeleteCategory(int id, [FromQuery] bool deleteProducts = false)
+        public async Task<IActionResult> DeleteCategory(int id, [FromQuery] bool deleteProducts = true)
         {
             var result = await _categoryService.DeleteCategoryAsync(id, deleteProducts);
             if (!result.Success)
@@ -133,17 +132,6 @@ namespace SmartRetail.Api.Controllers
             }
 
             return Ok(new APIResponse<object>(200, result.Message));
-        }
-
-        /// <summary>
-        /// Ensure default category exists for store
-        /// </summary>
-        [HttpPost("store/{storeId:int}/ensure-default")]
-        [Authorize(Roles = "Owner,SuperAdmin")]
-        public async Task<IActionResult> EnsureDefaultCategory(int storeId)
-        {
-            var defaultCat = await _categoryService.EnsureDefaultCategoryExistsAsync(storeId);
-            return Ok(new APIResponse<CategoryDto>(200, "تم التحقق من وجود الفئة الافتراضية بنجاح.", defaultCat));
         }
 
         /// <summary>
