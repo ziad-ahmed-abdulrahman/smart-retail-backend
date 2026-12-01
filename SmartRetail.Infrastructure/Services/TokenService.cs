@@ -46,7 +46,7 @@ namespace SmartRetail.Infrastructure.Services
             var signCred = new SigningCredentials(symmKey, SecurityAlgorithms.HmacSha256);
 
             // 4. Calculate token expiration time
-            var expirationMinutes = _configuration.GetValue<double>("JWT:ExpirationInMinutes", 1440);
+            var expirationMinutes = _configuration.GetValue<double>("JWT:ExpirationInMinutes", 15);
             var expiryDate = DateTime.UtcNow.AddMinutes(expirationMinutes);
 
             // 5. Generate and return the token response

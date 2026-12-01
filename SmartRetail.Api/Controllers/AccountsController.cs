@@ -64,8 +64,20 @@ namespace SmartRetail.Api.Controllers
         private double GetOtpExpiryMinutes()
             => _configuration.GetValue<double>("OTPSetting:codeExpiryMinutes", 5);
 
+        private RefreshToken CreateRefreshToken(string userId)
+        {
+            var refreshTokenExpirationInDays = GetRefreshTokenExpirationDays();
+            return new RefreshToken
+            {
+                Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)),
+                ExpiresOn = DateTime.UtcNow.AddDays(refreshTokenExpirationInDays),
+                CreatedOn = DateTime.UtcNow,
+                UserId = userId
+            };
+        }
+
         private double GetRefreshTokenExpirationDays()
-            => _configuration.GetValue<double>("JWT:refreshTokenExpirationInDays", 7);
+            => _configuration.GetValue<double>("JWT:refreshTokenExpirationInDays", 1);
 
         private string BuildDeactivatedAccountMessage(int daysThreshold)
             => $"This account is currently deactivated. You have a {daysThreshold}-day grace period to recover it by verifying a new activation code. After {daysThreshold} days, the account and all its data will be permanently deleted.";
@@ -521,32 +533,27 @@ namespace SmartRetail.Api.Controllers
             if (user.IsActive == false)
                 return BadRequest(new APIResponse<object>(400, BuildDeactivatedAccountMessage(GetInactivityDaysThreshold())));
 
-            var activeTokens = user.RefreshTokens?.OrderBy(t => t.CreatedOn).ToList();
-            if (activeTokens?.Count >= 5)
-            { 
-                var oldestToken = activeTokens[0];
-                user.RefreshTokens!.Remove(oldestToken); 
+            user.RefreshTokens ??= new List<RefreshToken>();
+            user.RefreshTokens.RemoveAll(t => !t.IsActive && t.ExpiresOn <= DateTime.UtcNow.AddDays(-1));
+
+            var activeTokens = user.RefreshTokens.Where(t => t.IsActive).OrderBy(t => t.CreatedOn).ToList();
+            if (activeTokens.Count >= 5)
+            {
+                user.RefreshTokens.Remove(activeTokens[0]);
             }
 
-            var refreshTokenExpirationInDays = GetRefreshTokenExpirationDays();
-            var newRefreshToken = new RefreshToken
-            {
-                Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)),
-                ExpiresOn = DateTime.UtcNow.AddDays(refreshTokenExpirationInDays),
-                CreatedOn = DateTime.UtcNow,
-                UserId = user.Id
-            };
-
-            user.RefreshTokens!.Add(newRefreshToken);
+            var newRefreshToken = CreateRefreshToken(user.Id);
+            user.RefreshTokens.Add(newRefreshToken);
             await _userManager.UpdateAsync(user);
 
-            var jwtToken = await  _tokenService.CreateToken(user);
+            var jwtToken = await _tokenService.CreateToken(user);
 
             return Ok(new APIResponse<object>(200, "Login successful", new TokenResponseDto
             {
                 Token = new JwtSecurityTokenHandler().WriteToken(jwtToken),
                 RefreshToken = newRefreshToken.Token,
-                ExpiryDate = jwtToken.ValidTo
+                ExpiryDate = jwtToken.ValidTo,
+                RefreshTokenExpiryDate = newRefreshToken.ExpiresOn
             }));
         }
         #endregion
@@ -556,49 +563,98 @@ namespace SmartRetail.Api.Controllers
         [HttpPost("refresh-token")]
         public async Task<IActionResult> RefreshToken(RefreshTokenRequestDto dto)
         {
+            if (dto == null || string.IsNullOrWhiteSpace(dto.RefreshToken))
+                return Unauthorized(new APIResponse<object>(401, "Refresh Token is required."));
+
             var user = await _userManager.Users
                 .Include(u => u.RefreshTokens)
                 .FirstOrDefaultAsync(u => u.RefreshTokens!.Any(t => t.Token == dto.RefreshToken));
 
             if (user == null)
-                return BadRequest(new APIResponse<object>(400, "Invalid Refresh Token."));
+                return Unauthorized(new APIResponse<object>(401, "Invalid Refresh Token."));
 
             if (user.IsActive == false)
-                return BadRequest(new APIResponse<object>(400, BuildDeactivatedAccountMessage(GetInactivityDaysThreshold())));
+                return Unauthorized(new APIResponse<object>(401, BuildDeactivatedAccountMessage(GetInactivityDaysThreshold())));
 
-            var currentToken = user.RefreshTokens?.Single(t => t.Token == dto.RefreshToken);
+            var currentToken = user.RefreshTokens!.Single(t => t.Token == dto.RefreshToken);
 
-            if (!currentToken!.IsActive)
-                return BadRequest(new APIResponse<object>(400, "Refresh Token is expired or revoked."));
-
-            // 1. Create a new refresh token
-            var refreshTokenExpirationInDays = GetRefreshTokenExpirationDays();
-            var newRefreshToken = new RefreshToken
+            // Token reuse detection: revoke all active sessions if a previously rotated/revoked token is replayed
+            if (currentToken.RevokeOn != null)
             {
-                Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)),
-                ExpiresOn = DateTime.UtcNow.AddDays(refreshTokenExpirationInDays),
-                CreatedOn = DateTime.UtcNow,
-                UserId = user.Id
-            };
+                foreach (var t in user.RefreshTokens!.Where(t => t.IsActive))
+                    t.RevokeOn = DateTime.UtcNow;
 
-            // 2. Token Rotation: Remove the used token and add a new one directly to the user's list
-            user.RefreshTokens?.Remove(currentToken);
-            user.RefreshTokens?.Add(newRefreshToken);
+                await _userManager.UpdateAsync(user);
+                return Unauthorized(new APIResponse<object>(401, "Refresh Token reuse detected. Please log in again."));
+            }
 
-            // 3. Persist changes (EF will handle deleting the old token and adding the new one automatically)
+            if (currentToken.IsExpired)
+            {
+                user.RefreshTokens!.RemoveAll(t => t.IsExpired && t.ExpiresOn <= DateTime.UtcNow.AddDays(-1));
+                await _userManager.UpdateAsync(user);
+                return Unauthorized(new APIResponse<object>(401, "Refresh Token has expired. Please log in again."));
+            }
+
+            // Token Rotation: revoke current token and issue a fresh pair
+            currentToken.RevokeOn = DateTime.UtcNow;
+            user.RefreshTokens!.RemoveAll(t => !t.IsActive && t.ExpiresOn <= DateTime.UtcNow.AddDays(-1));
+
+            var newRefreshToken = CreateRefreshToken(user.Id);
+            user.RefreshTokens.Add(newRefreshToken);
+
             await _userManager.UpdateAsync(user);
 
-            await _userManager.UpdateAsync(user);
-
-            // 4. Use the unified TokenService to generate a new Access Token (JWT)
             var jwtToken = await _tokenService.CreateToken(user);
 
-            return Ok(new APIResponse<object>(200, "refreshed successful", new TokenResponseDto
+            return Ok(new APIResponse<object>(200, "Token refreshed successfully.", new TokenResponseDto
             {
                 Token = new JwtSecurityTokenHandler().WriteToken(jwtToken),
                 RefreshToken = newRefreshToken.Token,
-                ExpiryDate = jwtToken.ValidTo
+                ExpiryDate = jwtToken.ValidTo,
+                RefreshTokenExpiryDate = newRefreshToken.ExpiresOn
             }));
+        }
+        #endregion
+
+        #region Logout / Revoke Token
+
+        [HttpPost("logout")]
+        public async Task<IActionResult> Logout([FromBody] RefreshTokenRequestDto? dto)
+        {
+            User? user = null;
+            var email = User.FindFirstValue(ClaimTypes.Email);
+
+            if (!string.IsNullOrEmpty(email))
+            {
+                user = await _userManager.Users
+                    .Include(u => u.RefreshTokens)
+                    .FirstOrDefaultAsync(u => u.Email == email);
+            }
+            else if (!string.IsNullOrWhiteSpace(dto?.RefreshToken))
+            {
+                user = await _userManager.Users
+                    .Include(u => u.RefreshTokens)
+                    .FirstOrDefaultAsync(u => u.RefreshTokens!.Any(t => t.Token == dto.RefreshToken));
+            }
+
+            if (user?.RefreshTokens != null)
+            {
+                if (!string.IsNullOrWhiteSpace(dto?.RefreshToken))
+                {
+                    var target = user.RefreshTokens.FirstOrDefault(t => t.Token == dto.RefreshToken);
+                    if (target != null && target.RevokeOn == null)
+                        target.RevokeOn = DateTime.UtcNow;
+                }
+                else
+                {
+                    foreach (var t in user.RefreshTokens.Where(t => t.IsActive))
+                        t.RevokeOn = DateTime.UtcNow;
+                }
+
+                await _userManager.UpdateAsync(user);
+            }
+
+            return Ok(new APIResponse<object>(200, "Logged out successfully."));
         }
         #endregion
 

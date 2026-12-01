@@ -11,6 +11,6 @@ namespace SmartRetail.Application.DTOs.Auth.Token
         public string Token { get; set; } = null!;
         public string RefreshToken { get; set; } = null!;
         public DateTime ExpiryDate { get; set; }
-
+        public DateTime RefreshTokenExpiryDate { get; set; }
     }
 }
