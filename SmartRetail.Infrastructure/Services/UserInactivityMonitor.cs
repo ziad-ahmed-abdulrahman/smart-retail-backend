@@ -53,7 +53,7 @@ namespace SmartRetail.Infrastructure.Services
             {
                 var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();  
 
-                var daysThreshold = _configuration.GetValue<double>("InactivitySettings:InactivityDaysThreshold", 30);
+                var daysThreshold = _configuration.GetValue<double>("InactivitySettings:InactivityDaysThreshold", 365);
                 var thresholdDate = DateTime.UtcNow.AddDays(-daysThreshold);
 
                 var inactiveUserList = await dbContext.Users

@@ -57,6 +57,18 @@ namespace SmartRetail.Api.Controllers
             _env = env;
             _context = context;
         }
+
+        private int GetInactivityDaysThreshold()
+            => _configuration.GetValue<int>("InactivitySettings:InactivityDaysThreshold", 365);
+
+        private double GetOtpExpiryMinutes()
+            => _configuration.GetValue<double>("OTPSetting:codeExpiryMinutes", 5);
+
+        private double GetRefreshTokenExpirationDays()
+            => _configuration.GetValue<double>("JWT:refreshTokenExpirationInDays", 7);
+
+        private string BuildDeactivatedAccountMessage(int daysThreshold)
+            => $"This account is currently deactivated. You have a {daysThreshold}-day grace period to recover it by verifying a new activation code. After {daysThreshold} days, the account and all its data will be permanently deleted.";
         #endregion
 
         #region Guest 
@@ -117,7 +129,7 @@ namespace SmartRetail.Api.Controllers
 
             // Generate and send OTP activation code immediately upon registration
             var oneTimeCode = GenerateCode.Generate();
-            double codeExpiryMinutes = Convert.ToDouble(_configuration["OTPSetting:codeExpiryMinutes"] ?? "5");
+            double codeExpiryMinutes = GetOtpExpiryMinutes();
 
             user.OneTimeCode = oneTimeCode;
             user.OneTimeCodeExpiry = DateTime.UtcNow.AddMinutes(codeExpiryMinutes);
@@ -162,7 +174,7 @@ namespace SmartRetail.Api.Controllers
 
             var oneTimeCode = GenerateCode.Generate();
 
-            double codeExpiryMinutes = Convert.ToDouble(_configuration["OTPSetting:codeExpiryMinutes"] ?? "5");
+            double codeExpiryMinutes = GetOtpExpiryMinutes();
 
             userFromDb.OneTimeCode = oneTimeCode;
             userFromDb.OneTimeCodeExpiry = DateTime.UtcNow.AddMinutes(codeExpiryMinutes);
@@ -258,7 +270,7 @@ namespace SmartRetail.Api.Controllers
 
             var oneTimeCode = GenerateCode.Generate();
 
-            double codeExpiryMinutes = Convert.ToDouble(_configuration["OTPSetting:codeExpiryMinutes"] ?? "5");
+            double codeExpiryMinutes = GetOtpExpiryMinutes();
 
             userFromDb.OneTimeCode = oneTimeCode;
             userFromDb.OneTimeCodeExpiry = DateTime.UtcNow.AddMinutes(codeExpiryMinutes);
@@ -369,7 +381,7 @@ namespace SmartRetail.Api.Controllers
 
             var oneTimeCode = GenerateCode.Generate();
 
-            double codeExpiryMinutes = Convert.ToDouble(_configuration["OTPSetting:codeExpiryMinutes"] ?? "5");
+            double codeExpiryMinutes = GetOtpExpiryMinutes();
 
             userFromDb.OneTimeCode = oneTimeCode;
             userFromDb.OneTimeCodeExpiry = DateTime.UtcNow.AddMinutes(codeExpiryMinutes);
@@ -442,14 +454,18 @@ namespace SmartRetail.Api.Controllers
             await _userManager.UpdateAsync(userFromDb);
 
             var templatePath = Path.Combine(_env.ContentRootPath, "Templates/ChangePassword", "PasswordChangedSuccessfully.html");
-            var body = await System.IO.File.ReadAllTextAsync(templatePath);
-            body = body
-                 .Replace("{{username}}", userFromDb.UserName)
-                 .Replace("{{currentyear}}", "2026");
+            if (System.IO.File.Exists(templatePath))
+            {
+                var body = await System.IO.File.ReadAllTextAsync(templatePath);
+                var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName) ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim() : userFromDb.UserName;
+                body = body
+                     .Replace("{{username}}", displayName)
+                     .Replace("{{currentyear}}", DateTime.UtcNow.Year.ToString());
 
-            var subject = "?? Password Changed Successfully";
+                var subject = "Password Changed Successfully - Smart Retail";
 
-            await _emailSender.SendEmailAsync(verifyChangePassworCodeDto.Email, subject, body);
+                await _emailSender.SendEmailAsync(verifyChangePassworCodeDto.Email, subject, body);
+            }
 
             return Ok(new APIResponse<object>(200, "Your password has been Changed successfully!"));
 
@@ -502,13 +518,8 @@ namespace SmartRetail.Api.Controllers
             if (!passwordValid)
                 return BadRequest(new APIResponse<object>(400, "Email or Password is incorrect"));
 
-            var daysThreshold = _configuration["InactivitySettings:InactivityDaysThreshold"] ?? "30";
-
             if (user.IsActive == false)
-                return BadRequest(new APIResponse<object>(400,
-                  $"This account is currently deactivated. You have a {daysThreshold}-day grace period " +
-        $"to recover it by verifying a new activation code. " +
-        $"After {daysThreshold} days, the account and all its data will be permanently deleted."));
+                return BadRequest(new APIResponse<object>(400, BuildDeactivatedAccountMessage(GetInactivityDaysThreshold())));
 
             var activeTokens = user.RefreshTokens?.OrderBy(t => t.CreatedOn).ToList();
             if (activeTokens?.Count >= 5)
@@ -517,7 +528,7 @@ namespace SmartRetail.Api.Controllers
                 user.RefreshTokens!.Remove(oldestToken); 
             }
 
-            var refreshTokenExpirationInDays = Convert.ToDouble(_configuration["JWT:refreshTokenExpirationInDays"] ?? "7");
+            var refreshTokenExpirationInDays = GetRefreshTokenExpirationDays();
             var newRefreshToken = new RefreshToken
             {
                 Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)),
@@ -552,13 +563,8 @@ namespace SmartRetail.Api.Controllers
             if (user == null)
                 return BadRequest(new APIResponse<object>(400, "Invalid Refresh Token."));
 
-            var daysThreshold = _configuration["InactivitySettings:InactivityDaysThreshold"] ?? "30";
-
             if (user.IsActive == false)
-                return BadRequest(new APIResponse<object>(400,
-                  $"This account is currently deactivated. You have a {daysThreshold}-day grace period " +
-        $"to recover it by verifying a new activation code. " +
-        $"After {daysThreshold} days, the account and all its data will be permanently deleted."));
+                return BadRequest(new APIResponse<object>(400, BuildDeactivatedAccountMessage(GetInactivityDaysThreshold())));
 
             var currentToken = user.RefreshTokens?.Single(t => t.Token == dto.RefreshToken);
 
@@ -566,7 +572,7 @@ namespace SmartRetail.Api.Controllers
                 return BadRequest(new APIResponse<object>(400, "Refresh Token is expired or revoked."));
 
             // 1. Create a new refresh token
-            var refreshTokenExpirationInDays = Convert.ToDouble(_configuration["JWT:refreshTokenExpirationInDays"] ?? "7");
+            var refreshTokenExpirationInDays = GetRefreshTokenExpirationDays();
             var newRefreshToken = new RefreshToken
             {
                 Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)),
@@ -710,7 +716,7 @@ namespace SmartRetail.Api.Controllers
 
         #endregion
 
-        #region Delete Me => Soft Delete (Deactivate Account - Permanently deleted after 30 days)
+        #region Delete Me => Soft Delete (Deactivate Account - Permanently deleted after configured grace period)
 
         [HttpDelete("me")]
         [Authorize]
@@ -722,11 +728,13 @@ namespace SmartRetail.Api.Controllers
                 return StatusCode(401, new APIResponse<object>(401, "Your session has expired. Please log in again."));
 
             var user = await _userManager.FindByEmailAsync(claim);
-            if (user == null || !user.IsActive)
+            if (user == null)
+                return NotFound(new APIResponse<object>(404, "User not found."));
+
+            var daysThreshold = GetInactivityDaysThreshold();
+            if (!user.IsActive)
             {
-                return BadRequest(new APIResponse<object>(400, message: "This account is deactivated and scheduled for permanent deletion. " +
-                    "You have 30 days from the deactivation date to recover it," +
-                    " or it will be removed permanently."));
+                return BadRequest(new APIResponse<object>(400, BuildDeactivatedAccountMessage(daysThreshold)));
             }
 
             // soft delete
@@ -746,9 +754,8 @@ namespace SmartRetail.Api.Controllers
                 ));
             }
 
-            return Ok(new APIResponse<object>(200, "Deleted successfully"));
-
-
+            return Ok(new APIResponse<object>(200,
+                $"Account deactivated successfully. You have {daysThreshold} days from the deactivation date to recover it, or it will be removed permanently."));
         }
 
         #endregion
@@ -860,7 +867,7 @@ namespace SmartRetail.Api.Controllers
         #region Get all Users (support sort, search, pagination)
 
         [HttpGet]
-        [Authorize(Roles = "SuperAdmin")] // ?????? ?????? ???????? ????
+        [Authorize(Roles = "SuperAdmin")]
         public async Task<IActionResult> GetAll([FromQuery] UserParams getUsersParams)
         {
             // Base query on the Users table
