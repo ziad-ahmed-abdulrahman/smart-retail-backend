@@ -77,7 +77,7 @@ namespace SmartRetail.Api.Controllers
         }
 
         private double GetRefreshTokenExpirationDays()
-            => _configuration.GetValue<double>("JWT:refreshTokenExpirationInDays", 1);
+            => _configuration.GetValue<double>("JWT:refreshTokenExpirationInDays", 7);
 
         private string BuildDeactivatedAccountMessage(int daysThreshold)
             => $"This account is currently deactivated. You have a {daysThreshold}-day grace period to recover it by verifying a new activation code. After {daysThreshold} days, the account and all its data will be permanently deleted.";
