@@ -18,6 +18,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="Templates\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\SmartRetail.Application\SmartRetail.Application.csproj" />
     <ProjectReference Include="..\SmartRetail.Infrastructure\SmartRetail.Infrastructure.csproj" />
   </ItemGroup>

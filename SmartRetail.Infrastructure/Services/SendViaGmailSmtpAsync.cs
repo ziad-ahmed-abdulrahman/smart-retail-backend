@@ -40,7 +40,7 @@ namespace SmartRetail.Infrastructure.Services
                     if (file?.Length > 0)
                     {
                         using var ms = new MemoryStream();
-                        file.CopyTo(ms);
+                        await file.CopyToAsync(ms);
                         fileBytes = ms.ToArray();
 
                         builder.Attachments.Add(fileName: file.FileName, fileBytes, MimeKit.ContentType.Parse(text: file.ContentType));
@@ -51,9 +51,13 @@ namespace SmartRetail.Infrastructure.Services
             builder.HtmlBody = body;
 
             email.Body = builder.ToMessageBody();
-            email.From.Add(new MailboxAddress(_gmailSettings.DisplayName, _gmailSettings.Email!));
+            var displayName = !string.IsNullOrWhiteSpace(_gmailSettings.DisplayName)
+                ? _gmailSettings.DisplayName
+                : "MUDAR";
+            email.From.Add(new MailboxAddress(displayName, _gmailSettings.Email!));
 
             using var stmp = new SmtpClient();
+            stmp.Timeout = 15000;
             await stmp.ConnectAsync(_gmailSettings.Host, port: _gmailSettings.Port, SecureSocketOptions.StartTls);
 
             await stmp.AuthenticateAsync(_gmailSettings.Email, _gmailSettings.Password);

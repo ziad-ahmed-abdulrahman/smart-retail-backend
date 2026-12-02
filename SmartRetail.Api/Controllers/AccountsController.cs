@@ -41,6 +41,7 @@ namespace SmartRetail.Api.Controllers
         private readonly IEmailSender _emailSender;
         private readonly ITokenService _tokenService;
         private readonly AppDbContext _context;
+        private readonly ILogger<AccountsController> _logger;
 
         public AccountsController(IConfiguration configuration,
             IEmailSender emailSender,
@@ -48,7 +49,8 @@ namespace SmartRetail.Api.Controllers
             SignInManager<User> signInManager,
             UserManager<User> userManager,
             IWebHostEnvironment env,
-            AppDbContext context)
+            AppDbContext context,
+            ILogger<AccountsController> logger)
         {
             _configuration = configuration;
             _emailSender = emailSender;
@@ -56,6 +58,59 @@ namespace SmartRetail.Api.Controllers
             _userManager = userManager;
             _env = env;
             _context = context;
+            _logger = logger;
+        }
+
+        private async Task<string> RenderEmailTemplateAsync(
+            string relativeSubPath,
+            string fallbackHtml,
+            Dictionary<string, string> tokens,
+            string? alternateRelativeSubPath = null)
+        {
+            string? templatePath = ResolveTemplatePath(relativeSubPath)
+                ?? (alternateRelativeSubPath != null ? ResolveTemplatePath(alternateRelativeSubPath) : null);
+
+            string html;
+            if (templatePath != null)
+            {
+                html = await System.IO.File.ReadAllTextAsync(templatePath);
+            }
+            else
+            {
+                _logger.LogWarning("Email template {Template} was not found under ContentRootPath or BaseDirectory; using fallback HTML.", relativeSubPath);
+                html = fallbackHtml;
+            }
+
+            foreach (var (key, value) in tokens)
+            {
+                html = html.Replace(key, value);
+            }
+
+            return html;
+        }
+
+        private string? ResolveTemplatePath(string relativeSubPath)
+        {
+            var candidates = new[]
+            {
+                Path.Combine(_env.ContentRootPath, relativeSubPath),
+                Path.Combine(AppContext.BaseDirectory, relativeSubPath),
+                Path.Combine(_env.ContentRootPath, "Templates", relativeSubPath)
+            };
+
+            return candidates.FirstOrDefault(System.IO.File.Exists);
+        }
+
+        private async Task TrySendConfirmationEmailAsync(string to, string subject, string htmlBody)
+        {
+            try
+            {
+                await _emailSender.SendEmailAsync(to, subject, htmlBody);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Non-critical confirmation email to {Recipient} failed after operation completed.", to);
+            }
         }
 
         private int GetInactivityDaysThreshold()
@@ -81,6 +136,46 @@ namespace SmartRetail.Api.Controllers
 
         private string BuildDeactivatedAccountMessage(int daysThreshold)
             => $"This account is currently deactivated. You have a {daysThreshold}-day grace period to recover it by verifying a new activation code. After {daysThreshold} days, the account and all its data will be permanently deleted.";
+        private static string BuildOtpFallbackHtml(string title, string codeTokenPlaceholder, string expiryTokenPlaceholder)
+            => $@"<div style=""font-family:Segoe UI,Arial,sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e5e5e5;border-radius:10px;"">
+<h2 style=""margin-top:0;color:#1b1b1b;"">{title}</h2>
+<p>Hello {{{{username}}}},</p>
+<p>Your verification code is:</p>
+<div style=""font-size:28px;font-weight:bold;letter-spacing:6px;padding:14px 20px;background:#f7f5f0;border-radius:8px;text-align:center;margin:16px 0;"">{codeTokenPlaceholder}</div>
+<p>This code expires in {expiryTokenPlaceholder} minutes.</p>
+<p style=""color:#777;font-size:12px;"">&copy; {{{{currentyear}}}} MUDAR / Smart Retail</p>
+</div>";
+
+        private async Task IssueAndSendActivationCodeAsync(User user, string recipientEmail)
+        {
+            var oneTimeCode = GenerateCode.Generate();
+            double codeExpiryMinutes = GetOtpExpiryMinutes();
+
+            user.OneTimeCode = oneTimeCode;
+            user.OneTimeCodeExpiry = DateTime.UtcNow.AddMinutes(codeExpiryMinutes);
+            user.CodeOperation = "activate";
+            await _userManager.UpdateAsync(user);
+
+            var displayName = !string.IsNullOrWhiteSpace(user.FirstName)
+                ? $"{user.FirstName} {user.LastName}".Trim()
+                : (user.UserName ?? recipientEmail);
+
+            var tokens = new Dictionary<string, string>
+            {
+                ["{{username}}"] = displayName,
+                ["{{currentyear}}"] = DateTime.UtcNow.Year.ToString(),
+                ["{{activationcode}}"] = oneTimeCode,
+                ["{{activationcodeexpiryminutes}}"] = codeExpiryMinutes.ToString()
+            };
+
+            var body = await RenderEmailTemplateAsync(
+                "Templates/Activation/SendActivationCode.html",
+                BuildOtpFallbackHtml("Activate Your Account", "{{activationcode}}", "{{activationcodeexpiryminutes}}"),
+                tokens,
+                "Templates/Registration/AccountCreatedSuccessfully.html");
+
+            await _emailSender.SendEmailAsync(recipientEmail, "Activate Your Account - Smart Retail", body);
+        }
         #endregion
 
         #region Guest 
@@ -93,7 +188,16 @@ namespace SmartRetail.Api.Controllers
             var userFromDb = await _userManager.FindByEmailAsync(regsiterDto.Email);
 
             if (userFromDb != null)
+            {
+                if (!userFromDb.EmailConfirmed && !userFromDb.IsActive &&
+                    await _userManager.CheckPasswordAsync(userFromDb, regsiterDto.Password))
+                {
+                    await IssueAndSendActivationCodeAsync(userFromDb, regsiterDto.Email);
+                    return Ok(new APIResponse<object>(200, "Account Created Successfully. Activation code sent to your email."));
+                }
+
                 return BadRequest(new APIResponse<object>(400, "User already exists."));
+            }
 
             var parts = (regsiterDto.FullName ?? "").Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
             string? firstName = parts.Length > 0 ? parts[0] : null;
@@ -125,10 +229,10 @@ namespace SmartRetail.Api.Controllers
             // Assign Owner role by default
             await _userManager.AddToRoleAsync(user, "Owner");
 
-            // Create initial store only if explicitly provided by the merchant
+            Store? initialStore = null;
             if (!string.IsNullOrWhiteSpace(regsiterDto.StoreName))
             {
-                var initialStore = new Store
+                initialStore = new Store
                 {
                     Name = regsiterDto.StoreName.Trim(),
                     OwnerId = user.Id,
@@ -139,32 +243,21 @@ namespace SmartRetail.Api.Controllers
                 await _context.SaveChangesAsync();
             }
 
-            // Generate and send OTP activation code immediately upon registration
-            var oneTimeCode = GenerateCode.Generate();
-            double codeExpiryMinutes = GetOtpExpiryMinutes();
-
-            user.OneTimeCode = oneTimeCode;
-            user.OneTimeCodeExpiry = DateTime.UtcNow.AddMinutes(codeExpiryMinutes);
-            user.CodeOperation = "activate";
-            await _userManager.UpdateAsync(user);
-
-            var templatePath = Path.Combine(_env.ContentRootPath, "Templates/Activation", "SendActivationCode.html");
-            if (!System.IO.File.Exists(templatePath))
+            try
             {
-                templatePath = Path.Combine(_env.ContentRootPath, "Templates/Registration", "AccountCreatedSuccessfully.html");
+                await IssueAndSendActivationCodeAsync(user, regsiterDto.Email);
             }
-            var body = await System.IO.File.ReadAllTextAsync(templatePath);
-            var displayName = !string.IsNullOrWhiteSpace(user.FirstName)
-                ? $"{user.FirstName} {user.LastName}".Trim()
-                : user.UserName;
-            body = body
-                 .Replace("{{username}}", displayName)
-                 .Replace("{{currentyear}}", DateTime.UtcNow.Year.ToString())
-                 .Replace("{{activationcode}}", oneTimeCode)
-                 .Replace("{{activationcodeexpiryminutes}}", codeExpiryMinutes.ToString());
-
-            var subject = "Activate Your Account - Smart Retail";
-            await _emailSender.SendEmailAsync(regsiterDto.Email, subject, body);
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Activation email failed during registration for {Email}; rolling back user creation.", regsiterDto.Email);
+                if (initialStore != null)
+                {
+                    _context.Stores.Remove(initialStore);
+                    await _context.SaveChangesAsync();
+                }
+                await _userManager.DeleteAsync(user);
+                return StatusCode(500, new APIResponse<object>(500, "Could not send activation email. Please try again."));
+            }
 
             return Ok(new APIResponse<object>(200, "Account Created Successfully. Activation code sent to your email."));
         }
@@ -183,30 +276,7 @@ namespace SmartRetail.Api.Controllers
             if (userFromDb.IsActive == true)
                 return BadRequest(new APIResponse<object>(400, "Account already activated"));
 
-
-            var oneTimeCode = GenerateCode.Generate();
-
-            double codeExpiryMinutes = GetOtpExpiryMinutes();
-
-            userFromDb.OneTimeCode = oneTimeCode;
-            userFromDb.OneTimeCodeExpiry = DateTime.UtcNow.AddMinutes(codeExpiryMinutes);
-            userFromDb.CodeOperation = "activate";
-
-            await _userManager.UpdateAsync(userFromDb);
-
-            var templatePath = Path.Combine(_env.ContentRootPath, "Templates/Activation", "SendActivationCode.html");
-            var body = await System.IO.File.ReadAllTextAsync(templatePath);
-            var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName) ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim() : userFromDb.UserName;
-            body = body
-                 .Replace("{{username}}", displayName)
-                 .Replace("{{currentyear}}", DateTime.UtcNow.Year.ToString())
-                 .Replace("{{activationcode}}", oneTimeCode)
-                 .Replace("{{activationcodeexpiryminutes}}", codeExpiryMinutes.ToString());
-
-            var subject = "Activate Your Account - Smart Retail";
-
-
-            await _emailSender.SendEmailAsync(sendActivationCodeDto.Email, subject, body);
+            await IssueAndSendActivationCodeAsync(userFromDb, sendActivationCodeDto.Email);
 
             return Ok(new APIResponse<object>(200, "Activation code sent successfully."));
         }
@@ -246,8 +316,8 @@ namespace SmartRetail.Api.Controllers
 
             await _userManager.UpdateAsync(userFromDb);
 
-            var templatePath = Path.Combine(_env.ContentRootPath, "Templates/Activation", "AccountActivatedSuccessfully.html");
-            if (System.IO.File.Exists(templatePath))
+            var templatePath = ResolveTemplatePath("Templates/Activation/AccountActivatedSuccessfully.html");
+            if (templatePath != null)
             {
                 var body = await System.IO.File.ReadAllTextAsync(templatePath);
                 var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName) ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim() : userFromDb.UserName;
@@ -257,7 +327,7 @@ namespace SmartRetail.Api.Controllers
 
                 var subject = "Account Activated Successfully - Smart Retail";
 
-                await _emailSender.SendEmailAsync(verifyActivationCodeDto.Email, subject, body);
+                await TrySendConfirmationEmailAsync(verifyActivationCodeDto.Email, subject, body);
             }
 
             return Ok(new APIResponse<object>(200, ("Account activated successfully.")));
@@ -290,20 +360,23 @@ namespace SmartRetail.Api.Controllers
 
             await _userManager.UpdateAsync(userFromDb);
 
-            var templatePath = Path.Combine(_env.ContentRootPath, "Templates/ResetPassword", "SendResetCode.html");
-            if (System.IO.File.Exists(templatePath))
+            var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName)
+                ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim()
+                : (userFromDb.UserName ?? sendResetCodeDto.Email);
+            var tokens = new Dictionary<string, string>
             {
-                var body = await System.IO.File.ReadAllTextAsync(templatePath);
-                var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName) ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim() : userFromDb.UserName;
-                body = body
-                     .Replace("{{username}}", displayName)
-                     .Replace("{{currentyear}}", DateTime.UtcNow.Year.ToString())
-                     .Replace("{{resetcode}}", oneTimeCode)
-                     .Replace("{{resetcodeexpiryminutes}}", codeExpiryMinutes.ToString());
+                ["{{username}}"] = displayName,
+                ["{{currentyear}}"] = DateTime.UtcNow.Year.ToString(),
+                ["{{resetcode}}"] = oneTimeCode,
+                ["{{resetcodeexpiryminutes}}"] = codeExpiryMinutes.ToString()
+            };
 
-                var subject = "Reset Your Password - Smart Retail";
-                await _emailSender.SendEmailAsync(sendResetCodeDto.Email, subject, body);
-            }
+            var body = await RenderEmailTemplateAsync(
+                "Templates/ResetPassword/SendResetCode.html",
+                BuildOtpFallbackHtml("Reset Your Password", "{{resetcode}}", "{{resetcodeexpiryminutes}}"),
+                tokens);
+
+            await _emailSender.SendEmailAsync(sendResetCodeDto.Email, "Reset Your Password - Smart Retail", body);
 
             return Ok(new APIResponse<object>(200, "Password reset code sent successfully."));
         }
@@ -358,8 +431,8 @@ namespace SmartRetail.Api.Controllers
 
             await _userManager.UpdateAsync(userFromDb);
 
-            var templatePath = Path.Combine(_env.ContentRootPath, "Templates/ResetPassword", "PasswordResetedSuccessfully.html");
-            if (System.IO.File.Exists(templatePath))
+            var templatePath = ResolveTemplatePath("Templates/ResetPassword/PasswordResetedSuccessfully.html");
+            if (templatePath != null)
             {
                 var body = await System.IO.File.ReadAllTextAsync(templatePath);
                 var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName) ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim() : userFromDb.UserName;
@@ -369,7 +442,7 @@ namespace SmartRetail.Api.Controllers
 
                 var subject = "Password Reset Successfully - Smart Retail";
 
-                await _emailSender.SendEmailAsync(verifyResetCodeDto.Email, subject, body);
+                await TrySendConfirmationEmailAsync(verifyResetCodeDto.Email, subject, body);
             }
 
             return Ok(new APIResponse<object>(200, "Your password has been reset successfully!"));
@@ -401,20 +474,23 @@ namespace SmartRetail.Api.Controllers
 
             await _userManager.UpdateAsync(userFromDb);
 
-            var templatePath = Path.Combine(_env.ContentRootPath, "Templates/ChangePassword", "SendChangePasswordCode.html");
-            if (System.IO.File.Exists(templatePath))
+            var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName)
+                ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim()
+                : (userFromDb.UserName ?? sendChangePasswordCodeDto.Email);
+            var tokens = new Dictionary<string, string>
             {
-                var body = await System.IO.File.ReadAllTextAsync(templatePath);
-                var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName) ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim() : userFromDb.UserName;
-                body = body
-                     .Replace("{{username}}", displayName)
-                     .Replace("{{currentyear}}", DateTime.UtcNow.Year.ToString())
-                     .Replace("{{change_password_code}}", oneTimeCode)
-                     .Replace("{{change_password_code_expiryMinutes}}", codeExpiryMinutes.ToString());
+                ["{{username}}"] = displayName,
+                ["{{currentyear}}"] = DateTime.UtcNow.Year.ToString(),
+                ["{{change_password_code}}"] = oneTimeCode,
+                ["{{change_password_code_expiryMinutes}}"] = codeExpiryMinutes.ToString()
+            };
 
-                var subject = "Change Your Password - Smart Retail";
-                await _emailSender.SendEmailAsync(sendChangePasswordCodeDto.Email, subject, body);
-            }
+            var body = await RenderEmailTemplateAsync(
+                "Templates/ChangePassword/SendChangePasswordCode.html",
+                BuildOtpFallbackHtml("Change Your Password", "{{change_password_code}}", "{{change_password_code_expiryMinutes}}"),
+                tokens);
+
+            await _emailSender.SendEmailAsync(sendChangePasswordCodeDto.Email, "Change Your Password - Smart Retail", body);
 
             return Ok(new APIResponse<object>(200, "Password Change code sent successfully."));
         }
@@ -465,8 +541,8 @@ namespace SmartRetail.Api.Controllers
             userFromDb.SecurityStamp = Guid.NewGuid().ToString();
             await _userManager.UpdateAsync(userFromDb);
 
-            var templatePath = Path.Combine(_env.ContentRootPath, "Templates/ChangePassword", "PasswordChangedSuccessfully.html");
-            if (System.IO.File.Exists(templatePath))
+            var templatePath = ResolveTemplatePath("Templates/ChangePassword/PasswordChangedSuccessfully.html");
+            if (templatePath != null)
             {
                 var body = await System.IO.File.ReadAllTextAsync(templatePath);
                 var displayName = !string.IsNullOrWhiteSpace(userFromDb.FirstName) ? $"{userFromDb.FirstName} {userFromDb.LastName}".Trim() : userFromDb.UserName;
@@ -476,7 +552,7 @@ namespace SmartRetail.Api.Controllers
 
                 var subject = "Password Changed Successfully - Smart Retail";
 
-                await _emailSender.SendEmailAsync(verifyChangePassworCodeDto.Email, subject, body);
+                await TrySendConfirmationEmailAsync(verifyChangePassworCodeDto.Email, subject, body);
             }
 
             return Ok(new APIResponse<object>(200, "Your password has been Changed successfully!"));

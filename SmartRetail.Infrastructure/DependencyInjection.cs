@@ -77,20 +77,10 @@ namespace SmartRetail.Infrastructure
             services.AddScoped<IStoreService, StoreService>();
             services.AddScoped<IDeviceService, DeviceService>();
 
-            var emailSenderType = configuration["EmailSenderSettings:SenderType"];
-            if (emailSenderType == "SendGrid")
-            {
-                services.AddScoped<IEmailSender, SendEmailViaSendGridAsync>();
-            }
-            else if (emailSenderType == "Gmail")
-            {
-                services.AddScoped<IEmailSender, SendViaGmailSmtpAsync>();
-            }
-            else
-            {
-                // Brevo is the default email service
-                services.AddScoped<IEmailSender, SendViaBrevoSmtpAsync>();
-            }
+            services.AddScoped<SendViaBrevoSmtpAsync>();
+            services.AddScoped<SendViaGmailSmtpAsync>();
+            services.AddScoped<SendEmailViaSendGridAsync>();
+            services.AddScoped<IEmailSender, ResilientEmailSender>();
 
             services.AddHostedService<UserInactivityMonitor>();
 
